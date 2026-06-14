@@ -6,22 +6,21 @@ package distuv
 
 import (
 	"math"
-
-	"golang.org/x/exp/rand"
+	"math/rand/v2"
 )
 
 // Triangle represents a triangle distribution (https://en.wikipedia.org/wiki/Triangular_distribution).
 type Triangle struct {
 	a, b, c float64
-	Src     rand.Source
+	src     rand.Source
 }
 
 // NewTriangle constructs a new triangle distribution with lower limit a, upper limit b, and mode c.
 // Constraints are a < b and a ≤ c ≤ b.
 // This distribution is uncommon in nature, but may be useful for simulation.
-func NewTriangle(a, b, c float64) Triangle {
+func NewTriangle(a, b, c float64, src rand.Source) Triangle {
 	checkTriangleParameters(a, b, c)
-	return Triangle{a, b, c, nil}
+	return Triangle{a: a, b: b, c: c, src: src}
 }
 
 func checkTriangleParameters(a, b, c float64) {
@@ -125,13 +124,95 @@ func (t Triangle) Quantile(p float64) float64 {
 // Rand returns a random sample drawn from the distribution.
 func (t Triangle) Rand() float64 {
 	var rnd float64
-	if t.Src == nil {
+	if t.src == nil {
 		rnd = rand.Float64()
 	} else {
-		rnd = rand.New(t.Src).Float64()
+		rnd = rand.New(t.src).Float64()
 	}
 
 	return t.Quantile(rnd)
+}
+
+// Score returns the score function with respect to the parameters of the
+// distribution at the input location x. The score function is the derivative
+// of the log-likelihood at x with respect to the parameters
+//
+//	(∂/∂θ) log(p(x;θ))
+//
+// If deriv is non-nil, len(deriv) must equal the number of parameters otherwise
+// Score will panic, and the derivative is stored in-place into deriv. If deriv
+// is nil a new slice will be allocated and returned.
+//
+// The order is [∂LogProb / ∂Mu, ∂LogProb / ∂Sigma].
+//
+// For more information, see https://en.wikipedia.org/wiki/Score_%28statistics%29.
+func (t Triangle) Score(deriv []float64, x float64) []float64 {
+	if deriv == nil {
+		deriv = make([]float64, t.NumParameters())
+	}
+	if len(deriv) != t.NumParameters() {
+		panic(badLength)
+	}
+	if (x < t.a) || (x > t.b) {
+		deriv[0] = math.NaN()
+		deriv[1] = math.NaN()
+		deriv[2] = math.NaN()
+	} else {
+		invBA := 1 / (t.b - t.a)
+		invCA := 1 / (t.c - t.a)
+		invBC := 1 / (t.b - t.c)
+		switch {
+		case x < t.c:
+			deriv[0] = -1/(x-t.a) + invBA + invCA
+			deriv[1] = -invBA
+			deriv[2] = -invCA
+		case x > t.c:
+			deriv[0] = invBA
+			deriv[1] = 1/(t.b-x) - invBA - invBC
+			deriv[2] = invBC
+		default:
+			deriv[0] = invBA
+			deriv[1] = -invBA
+			deriv[2] = 0
+		}
+		switch {
+		case x == t.a:
+			deriv[0] = math.NaN()
+		case x == t.b:
+			deriv[1] = math.NaN()
+		case x == t.c:
+			deriv[2] = math.NaN()
+		}
+		switch {
+		case t.a == t.c:
+			deriv[0] = math.NaN()
+			deriv[2] = math.NaN()
+		case t.b == t.c:
+			deriv[1] = math.NaN()
+			deriv[2] = math.NaN()
+		}
+	}
+	return deriv
+}
+
+// ScoreInput returns the score function with respect to the input of the
+// distribution at the input location specified by x. The score function is the
+// derivative of the log-likelihood
+//
+//	(d/dx) log(p(x)) .
+//
+// Special cases (c is the mode of the distribution):
+//
+//	ScoreInput(c) = NaN
+//	ScoreInput(x) = NaN for x not in (a, b)
+func (t Triangle) ScoreInput(x float64) float64 {
+	if (x <= t.a) || (x >= t.b) || (x == t.c) {
+		return math.NaN()
+	}
+	if x < t.c {
+		return 1 / (x - t.a)
+	}
+	return 1 / (x - t.b)
 }
 
 // Skewness returns the skewness of the distribution.
@@ -152,9 +233,12 @@ func (t Triangle) Survival(x float64) float64 {
 	return 1 - t.CDF(x)
 }
 
-// MarshalParameters implements the ParameterMarshaler interface
-func (t Triangle) MarshalParameters(p []Parameter) {
-	if len(p) != t.NumParameters() {
+// parameters returns the parameters of the distribution.
+func (t Triangle) parameters(p []Parameter) []Parameter {
+	nParam := t.NumParameters()
+	if p == nil {
+		p = make([]Parameter, nParam)
+	} else if len(p) != nParam {
 		panic("triangle: improper parameter length")
 	}
 	p[0].Name = "A"
@@ -163,10 +247,11 @@ func (t Triangle) MarshalParameters(p []Parameter) {
 	p[1].Value = t.b
 	p[2].Name = "C"
 	p[2].Value = t.c
+	return p
 }
 
-// UnmarshalParameters implements the ParameterMarshaler interface
-func (t *Triangle) UnmarshalParameters(p []Parameter) {
+// setParameters modifies the parameters of the distribution.
+func (t *Triangle) setParameters(p []Parameter) {
 	if len(p) != t.NumParameters() {
 		panic("triangle: incorrect number of parameters to set")
 	}

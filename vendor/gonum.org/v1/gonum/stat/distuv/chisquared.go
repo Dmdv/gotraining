@@ -6,8 +6,7 @@ package distuv
 
 import (
 	"math"
-
-	"golang.org/x/exp/rand"
+	"math/rand/v2"
 
 	"gonum.org/v1/gonum/mathext"
 )
@@ -16,7 +15,9 @@ import (
 // with support on the positive numbers.
 //
 // The density function is given by
-//  1/(2^{k/2} * Γ(k/2)) * x^{k/2 - 1} * e^{-x/2}
+//
+//	1/(2^{k/2} * Γ(k/2)) * x^{k/2 - 1} * e^{-x/2}
+//
 // It is a special case of the Gamma distribution, Γ(k/2, 1/2).
 //
 // For more information, see https://en.wikipedia.org/wiki/Chi-squared_distribution.
@@ -30,7 +31,7 @@ type ChiSquared struct {
 
 // CDF computes the value of the cumulative density function at x.
 func (c ChiSquared) CDF(x float64) float64 {
-	return mathext.GammaInc(c.K/2, x/2)
+	return mathext.GammaIncReg(c.K/2, x/2)
 }
 
 // ExKurtosis returns the excess kurtosis of the distribution.
@@ -55,7 +56,7 @@ func (c ChiSquared) Mean() float64 {
 
 // Mode returns the mode of the distribution.
 func (c ChiSquared) Mode() float64 {
-	return math.Min(c.K-2, 0)
+	return math.Max(c.K-2, 0)
 }
 
 // NumParameters returns the number of parameters in the distribution.
@@ -78,7 +79,7 @@ func (c ChiSquared) Quantile(p float64) float64 {
 	if p < 0 || p > 1 {
 		panic(badPercentile)
 	}
-	return mathext.GammaIncInv(0.5*c.K, p) * 2
+	return mathext.GammaIncRegInv(0.5*c.K, p) * 2
 }
 
 // StdDev returns the standard deviation of the probability distribution.
@@ -91,7 +92,7 @@ func (c ChiSquared) Survival(x float64) float64 {
 	if x < 0 {
 		return 1
 	}
-	return mathext.GammaIncComp(0.5*c.K, 0.5*x)
+	return mathext.GammaIncRegComp(0.5*c.K, 0.5*x)
 }
 
 // Variance returns the variance of the probability distribution.

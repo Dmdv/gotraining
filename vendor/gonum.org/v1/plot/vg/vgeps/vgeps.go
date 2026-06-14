@@ -1,4 +1,4 @@
-// Copyright ©2015 The gonum Authors. All rights reserved.
+// Copyright ©2015 The Gonum Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -16,8 +16,16 @@ import (
 	"math"
 	"time"
 
+	"gonum.org/v1/plot/font"
 	"gonum.org/v1/plot/vg"
+	"gonum.org/v1/plot/vg/draw"
 )
+
+func init() {
+	draw.RegisterFormat("eps", func(w, h vg.Length) vg.CanvasWriterTo {
+		return New(w, h)
+	})
+}
 
 // DPI is the nominal resolution of drawing in EPS.
 const DPI = 72
@@ -169,6 +177,20 @@ func (e *Canvas) trace(path vg.Path) {
 			fmt.Fprintf(e.buf, "%.*g %.*g %.*g %.*g %.*g %s\n", pr, comp.Pos.X, pr, comp.Pos.Y,
 				pr, comp.Radius, pr, comp.Start*180/math.Pi, pr,
 				end*180/math.Pi, arcOp)
+		case vg.CurveComp:
+			var p1, p2 vg.Point
+			switch len(comp.Control) {
+			case 1:
+				p1 = comp.Control[0]
+				p2 = p1
+			case 2:
+				p1 = comp.Control[0]
+				p2 = comp.Control[1]
+			default:
+				panic("vgeps: invalid number of control points")
+			}
+			fmt.Fprintf(e.buf, "%.*g %.*g %.*g %.*g %.*g %.*g curveto\n",
+				pr, p1.X, pr, p1.Y, pr, p2.X, pr, p2.Y, pr, comp.Pos.X, pr, comp.Pos.Y)
 		case vg.CloseComp:
 			e.buf.WriteString("closepath\n")
 		default:
@@ -177,12 +199,12 @@ func (e *Canvas) trace(path vg.Path) {
 	}
 }
 
-func (e *Canvas) FillString(fnt vg.Font, pt vg.Point, str string) {
-	if e.context().font != fnt.Name() || e.context().fsize != fnt.Size {
+func (e *Canvas) FillString(fnt font.Face, pt vg.Point, str string) {
+	if e.context().font != fnt.Name() || e.context().fsize != fnt.Font.Size {
 		e.context().font = fnt.Name()
-		e.context().fsize = fnt.Size
+		e.context().fsize = fnt.Font.Size
 		fmt.Fprintf(e.buf, "/%s findfont %.*g scalefont setfont\n",
-			fnt.Name(), pr, fnt.Size)
+			fnt.Name(), pr, fnt.Font.Size)
 	}
 	fmt.Fprintf(e.buf, "%.*g %.*g moveto\n", pr, pt.X.Dots(DPI), pr, pt.Y.Dots(DPI))
 	fmt.Fprintf(e.buf, "(%s) show\n", str)

@@ -9,16 +9,19 @@ import (
 
 	"gonum.org/v1/gonum/blas"
 	"gonum.org/v1/gonum/blas/blas64"
+	"gonum.org/v1/gonum/lapack"
 )
 
 // Dlatrs solves a triangular system of equations scaled to prevent overflow. It
 // solves
-//  A * x = scale * b if trans == blas.NoTrans
-//  A^T * x = scale * b if trans == blas.Trans
+//
+//	A * x = scale * b if trans == blas.NoTrans
+//	Aᵀ * x = scale * b if trans == blas.Trans
+//
 // where the scale s is set for numeric stability.
 //
 // A is an n×n triangular matrix. On entry, the slice x contains the values of
-// of b, and on exit it contains the solution vector x.
+// b, and on exit it contains the solution vector x.
 //
 // If normin == true, cnorm is an input and cnorm[j] contains the norm of the off-diagonal
 // part of the j^th column of A. If trans == blas.NoTrans, cnorm[j] must be greater
@@ -28,33 +31,42 @@ import (
 //
 // Dlatrs is an internal routine. It is exported for testing purposes.
 func (impl Implementation) Dlatrs(uplo blas.Uplo, trans blas.Transpose, diag blas.Diag, normin bool, n int, a []float64, lda int, x []float64, cnorm []float64) (scale float64) {
-	if uplo != blas.Upper && uplo != blas.Lower {
+	switch {
+	case uplo != blas.Upper && uplo != blas.Lower:
 		panic(badUplo)
-	}
-	if trans != blas.Trans && trans != blas.NoTrans {
+	case trans != blas.NoTrans && trans != blas.Trans && trans != blas.ConjTrans:
 		panic(badTrans)
-	}
-	if diag != blas.Unit && diag != blas.NonUnit {
+	case diag != blas.Unit && diag != blas.NonUnit:
 		panic(badDiag)
+	case n < 0:
+		panic(nLT0)
+	case lda < max(1, n):
+		panic(badLdA)
 	}
+
+	// Quick return if possible.
+	if n == 0 {
+		return 1
+	}
+
+	switch {
+	case len(a) < (n-1)*lda+n:
+		panic(shortA)
+	case len(x) < n:
+		panic(shortX)
+	case len(cnorm) < n:
+		panic(shortCNorm)
+	}
+
 	upper := uplo == blas.Upper
-	noTrans := trans == blas.NoTrans
 	nonUnit := diag == blas.NonUnit
 
-	if n < 0 {
-		panic(nLT0)
-	}
-	checkMatrix(n, n, a, lda)
-	checkVector(n, x, 1)
-	checkVector(n, cnorm, 1)
-
-	if n == 0 {
-		return 0
-	}
 	smlnum := dlamchS / dlamchP
 	bignum := 1 / smlnum
 	scale = 1
+
 	bi := blas64.Implementation()
+
 	if !normin {
 		if upper {
 			cnorm[0] = 0
@@ -70,13 +82,61 @@ func (impl Implementation) Dlatrs(uplo blas.Uplo, trans blas.Transpose, diag bla
 	}
 	// Scale the column norms by tscal if the maximum element in cnorm is greater than bignum.
 	imax := bi.Idamax(n, cnorm, 1)
-	tmax := cnorm[imax]
 	var tscal float64
-	if tmax <= bignum {
+	if cnorm[imax] <= bignum {
 		tscal = 1
 	} else {
-		tscal = 1 / (smlnum * tmax)
-		bi.Dscal(n, tscal, cnorm, 1)
+		tmax := cnorm[imax]
+		// Avoid NaN generation if entries in cnorm exceed the overflow
+		// threshold.
+		if tmax <= math.MaxFloat64 {
+			// Case 1: All entries in cnorm are valid floating-point numbers.
+			tscal = 1 / (smlnum * tmax)
+			bi.Dscal(n, tscal, cnorm, 1)
+		} else {
+			// Case 2: At least one column norm of A cannot be represented as
+			// floating-point number. Find the offdiagonal entry A[i,j] with the
+			// largest absolute value. If this entry is not +/- Infinity, use
+			// this value as tscal.
+			tmax = 0
+			if upper {
+				// A is upper triangular.
+				for j := 1; j < n; j++ {
+					tmax = math.Max(impl.Dlange(lapack.MaxAbs, j, 1, a[j:], lda, nil), tmax)
+				}
+			} else {
+				// A is lower triangular.
+				for j := 0; j < n-1; j++ {
+					tmax = math.Max(impl.Dlange(lapack.MaxAbs, n-j-1, 1, a[(j+1)*lda+j:], lda, nil), tmax)
+				}
+			}
+			if tmax <= math.MaxFloat64 {
+				tscal = 1 / (smlnum * tmax)
+				for j := 0; j < n; j++ {
+					if cnorm[j] <= math.MaxFloat64 {
+						cnorm[j] *= tscal
+					} else {
+						// Recompute the 1-norm without introducing Infinity in
+						// the summation.
+						cnorm[j] = 0
+						if upper {
+							for i := 0; i < j; i++ {
+								cnorm[j] += tscal * math.Abs(a[i*lda+j])
+							}
+						} else {
+							for i := j + 1; i < n; i++ {
+								cnorm[j] += tscal * math.Abs(a[i*lda+j])
+							}
+						}
+					}
+				}
+			} else {
+				// At least one entry of A is not a valid floating-point entry.
+				// Rely on Dtrsv to propagate Inf and NaN.
+				bi.Dtrsv(uplo, trans, diag, n, a, lda, x, 1)
+				return
+			}
+		}
 	}
 
 	// Compute a bound on the computed solution vector to see if bi.Dtrsv can be used.
@@ -85,7 +145,7 @@ func (impl Implementation) Dlatrs(uplo blas.Uplo, trans blas.Transpose, diag bla
 	xbnd := xmax
 	var grow float64
 	var jfirst, jlast, jinc int
-	if noTrans {
+	if trans == blas.NoTrans {
 		if upper {
 			jfirst = n - 1
 			jlast = -1
@@ -183,7 +243,7 @@ Solve:
 		bi.Dscal(n, scale, x, 1)
 		xmax = bignum
 	}
-	if noTrans {
+	if trans == blas.NoTrans {
 		for j := jfirst; j != jlast; j += jinc {
 			xj := math.Abs(x[j])
 			var tjj, tjjs float64

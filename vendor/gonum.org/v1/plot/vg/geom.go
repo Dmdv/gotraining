@@ -1,4 +1,4 @@
-// Copyright ©2016 The gonum Authors. All rights reserved.
+// Copyright ©2016 The Gonum Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -43,6 +43,14 @@ func (r Rectangle) Size() Point {
 	return Point{
 		X: r.Max.X - r.Min.X,
 		Y: r.Max.Y - r.Min.Y,
+	}
+}
+
+// Add returns the rectangle r translated by p.
+func (r Rectangle) Add(p Point) Rectangle {
+	return Rectangle{
+		Min: r.Min.Add(p),
+		Max: r.Max.Add(p),
 	}
 }
 

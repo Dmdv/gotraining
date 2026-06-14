@@ -15,19 +15,22 @@ import (
 // Dbdsqr performs a singular value decomposition of a real n×n bidiagonal matrix.
 //
 // The SVD of the bidiagonal matrix B is
-//  B = Q * S * P^T
+//
+//	B = Q * S * Pᵀ
+//
 // where S is a diagonal matrix of singular values, Q is an orthogonal matrix of
 // left singular vectors, and P is an orthogonal matrix of right singular vectors.
 //
 // Q and P are only computed if requested. If left singular vectors are requested,
 // this routine returns U * Q instead of Q, and if right singular vectors are
-// requested P^T * VT is returned instead of P^T.
+// requested Pᵀ * VT is returned instead of Pᵀ.
 //
 // Frequently Dbdsqr is used in conjunction with Dgebrd which reduces a general
 // matrix A into bidiagonal form. In this case, the SVD of A is
-//  A = (U * Q) * S * (P^T * VT)
 //
-// This routine may also compute Q^T * C.
+//	A = (U * Q) * S * (Pᵀ * VT)
+//
+// This routine may also compute Qᵀ * C.
 //
 // d and e contain the elements of the bidiagonal matrix b. d must have length at
 // least n, and e must have length at least n-1. Dbdsqr will panic if there is
@@ -35,13 +38,13 @@ import (
 // order.
 //
 // VT is a matrix of size n×ncvt whose elements are stored in vt. The elements
-// of vt are modified to contain P^T * VT on exit. VT is not used if ncvt == 0.
+// of vt are modified to contain Pᵀ * VT on exit. VT is not used if ncvt == 0.
 //
 // U is a matrix of size nru×n whose elements are stored in u. The elements
 // of u are modified to contain U * Q on exit. U is not used if nru == 0.
 //
 // C is a matrix of size n×ncc whose elements are stored in c. The elements
-// of c are modified to contain Q^T * C on exit. C is not used if ncc == 0.
+// of c are modified to contain Qᵀ * C on exit. C is not used if ncc == 0.
 //
 // work contains temporary storage and must have length at least 4*(n-1). Dbdsqr
 // will panic if there is insufficient working memory.
@@ -50,35 +53,53 @@ import (
 //
 // Dbdsqr is an internal routine. It is exported for testing purposes.
 func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, vt []float64, ldvt int, u []float64, ldu int, c []float64, ldc int, work []float64) (ok bool) {
-	if uplo != blas.Upper && uplo != blas.Lower {
+	switch {
+	case uplo != blas.Upper && uplo != blas.Lower:
 		panic(badUplo)
+	case n < 0:
+		panic(nLT0)
+	case ncvt < 0:
+		panic(ncvtLT0)
+	case nru < 0:
+		panic(nruLT0)
+	case ncc < 0:
+		panic(nccLT0)
+	case ldvt < max(1, ncvt):
+		panic(badLdVT)
+	case (ldu < max(1, n) && nru > 0) || (ldu < 1 && nru == 0):
+		panic(badLdU)
+	case ldc < max(1, ncc):
+		panic(badLdC)
 	}
-	if ncvt != 0 {
-		checkMatrix(n, ncvt, vt, ldvt)
-	}
-	if nru != 0 {
-		checkMatrix(nru, n, u, ldu)
-	}
-	if ncc != 0 {
-		checkMatrix(n, ncc, c, ldc)
-	}
-	if len(d) < n {
-		panic(badD)
-	}
-	if len(e) < n-1 {
-		panic(badE)
-	}
-	if len(work) < 4*(n-1) {
-		panic(badWork)
-	}
-	var info int
-	bi := blas64.Implementation()
-	const (
-		maxIter = 6
-	)
+
+	// Quick return if possible.
 	if n == 0 {
 		return true
 	}
+
+	if len(vt) < (n-1)*ldvt+ncvt && ncvt != 0 {
+		panic(shortVT)
+	}
+	if len(u) < (nru-1)*ldu+n && nru != 0 {
+		panic(shortU)
+	}
+	if len(c) < (n-1)*ldc+ncc && ncc != 0 {
+		panic(shortC)
+	}
+	if len(d) < n {
+		panic(shortD)
+	}
+	if len(e) < n-1 {
+		panic(shortE)
+	}
+	if len(work) < 4*(n-1) {
+		panic(shortWork)
+	}
+
+	var info int
+	bi := blas64.Implementation()
+	const maxIter = 6
+
 	if n != 1 {
 		// If the singular vectors do not need to be computed, use qd algorithm.
 		if !(ncvt > 0 || nru > 0 || ncc > 0) {
@@ -87,7 +108,6 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 			if info != 2 {
 				return info == 0
 			}
-			info = 0
 		}
 		nm1 := n - 1
 		nm12 := nm1 + nm1
@@ -126,7 +146,7 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 			smax = math.Max(smax, math.Abs(e[i]))
 		}
 
-		var sminl float64
+		var smin float64
 		var thresh float64
 		if tol >= 0 {
 			sminoa := math.Abs(d[0])
@@ -169,7 +189,6 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 				d[m-1] = 0
 			}
 			smax = math.Abs(d[m-1])
-			smin := smax
 			var l2 int
 			var broke bool
 			for l3 := 0; l3 < m-1; l3++ {
@@ -183,7 +202,6 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 					broke = true
 					break
 				}
-				smin = math.Min(smin, abss)
 				smax = math.Max(math.Max(smax, abss), abse)
 			}
 			if broke {
@@ -237,14 +255,14 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 				if tol >= 0 {
 					// If relative accuracy desired, apply convergence criterion forward.
 					mu := math.Abs(d[l2])
-					sminl = mu
+					smin = mu
 					for l3 := l2; l3 < m-1; l3++ {
 						if math.Abs(e[l3]) <= tol*mu {
 							e[l3] = 0
 							continue Outer
 						}
 						mu = math.Abs(d[l3+1]) * (mu / (mu + math.Abs(e[l3])))
-						sminl = math.Min(sminl, mu)
+						smin = math.Min(smin, mu)
 					}
 				}
 			} else {
@@ -257,14 +275,14 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 				if tol >= 0 {
 					// If relative accuracy desired, apply convergence criterion backward.
 					mu := math.Abs(d[m-1])
-					sminl = mu
+					smin = mu
 					for l3 := m - 2; l3 >= l2; l3-- {
 						if math.Abs(e[l3]) <= tol*mu {
 							e[l3] = 0
 							continue Outer
 						}
 						mu = math.Abs(d[l3]) * (mu / (mu + math.Abs(e[l3])))
-						sminl = math.Min(sminl, mu)
+						smin = math.Min(smin, mu)
 					}
 				}
 			}
@@ -273,7 +291,7 @@ func (impl Implementation) Dbdsqr(uplo blas.Uplo, n, ncvt, nru, ncc int, d, e, v
 			// Compute shift. First, test if shifting would ruin relative accuracy,
 			// and if so set the shift to zero.
 			var shift float64
-			if tol >= 0 && float64(n)*tol*(sminl/smax) <= math.Max(eps, (1.0/100)*tol) {
+			if tol >= 0 && float64(n)*tol*(smin/smax) <= math.Max(eps, (1.0/100)*tol) {
 				shift = 0
 			} else {
 				var sl2 float64
